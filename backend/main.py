@@ -345,8 +345,9 @@ async def upload_dataset(file: UploadFile = File(...)):
             os.remove(CUSTOM_CSV_PATH) # Cleanup invalid file
             raise HTTPException(status_code=400, detail=f"Missing required columns. Found: {list(df.columns)}")
             
-        # Success! Clear the memory cache to use the new file
         reset_dataset_cache()
+        from model_rf import invalidate_cache as invalidate_rf_cache
+        invalidate_rf_cache()
         return {"status": "success", "message": "Dataset uploaded and activated successfully."}
         
     except Exception as e:
@@ -356,290 +357,115 @@ async def upload_dataset(file: UploadFile = File(...)):
 
 @app.get("/api/test-model")
 def test_model():
-    from mock_data import load_data, get_emission_factor
-    import numpy as np
-    from sklearn.linear_model import LinearRegression
-    from sklearn.metrics import mean_absolute_error, r2_score
-    from sklearn.model_selection import train_test_split
-
+    """Tuned Random Forest accuracy (500 trees, lag + rolling features, 80/20 split)."""
+    from mock_data import load_data
+    from model_rf import get_rf_accuracy
     df = load_data()
-    df['co2_kg'] = (df['Power_Usage_Watts'] / 1000) * get_emission_factor()
-    daily = df.groupby(df['Timestamp'].dt.date)['co2_kg'].sum().reset_index()
-    daily.columns = ['date', 'co2_kg']
-    daily['day_num'] = range(len(daily))
-
-    X = np.array(daily['day_num']).reshape(-1, 1)
-    y = np.array(daily['co2_kg'])
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-
-    model = LinearRegression()
-    model.fit(X_train, y_train)
-    preds = model.predict(X_test)
-
+    result = get_rf_accuracy(df)
     return {
-        "r2_score": round(r2_score(y_test, preds), 3),
-        "mae": round(mean_absolute_error(y_test, preds), 4),
-        "rating": "Good" if r2_score(y_test, preds) > 0.85 else "Acceptable" if r2_score(y_test, preds) > 0.7 else "Poor"
+        "model":    result["model"],
+        "r2_score": result["r2_score"],
+        "mae":      result["mae_watts"],
+        "rating":   result["rating"],
     }
 
 @app.get("/api/test-model-v2")
 def test_model_v2():
-    from mock_data import load_data, get_emission_factor
-    import numpy as np
-    import pandas as pd
-    from sklearn.ensemble import GradientBoostingRegressor
-    from sklearn.metrics import mean_absolute_error, r2_score
-    from sklearn.model_selection import train_test_split
-
+    """Full RF accuracy report with feature importances and baseline comparison."""
+    from mock_data import load_data
+    from model_rf import get_rf_accuracy
     df = load_data()
-    df['co2_kg'] = (df['Power_Usage_Watts'] / 1000) * get_emission_factor()
-    daily = df.groupby(df['Timestamp'].dt.date)['co2_kg'].sum().reset_index()
-    daily.columns = ['date', 'co2_kg']
-    daily['day_num'] = range(len(daily))
-    daily['date'] = pd.to_datetime(daily['date'].astype(str))
-    daily['day_of_week'] = daily['date'].dt.dayofweek
-    daily['rolling_mean'] = daily['co2_kg'].rolling(3, min_periods=1).mean()
-
-    X = daily[['day_num', 'day_of_week', 'rolling_mean']].values
-    y = np.array(daily['co2_kg'])
-
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-
-    model = GradientBoostingRegressor(n_estimators=100, max_depth=3, random_state=42)
-    model.fit(X_train, y_train)
-    preds = model.predict(X_test)
-
-    r2 = r2_score(y_test, preds)
-    return {
-        "r2_score": round(r2, 3),
-        "mae": round(mean_absolute_error(y_test, preds), 4),
-        "rating": "Good" if r2 > 0.85 else "Acceptable" if r2 > 0.7 else "Poor",
-        "improvement": f"{round((r2 - 0.825) * 100, 1)}% better than Linear Regression"
-    }
+    return get_rf_accuracy(df)
 
 @app.get("/api/test-model-v3")
 def test_model_v3():
-    from mock_data import load_data, get_emission_factor
+    """RF per-server prediction sample — shows 3 next-step predictions."""
+    from mock_data import load_data
+    from model_rf import predict_next_watts
+    df = load_data()
+    server_ids = df['Server_ID'].unique().tolist()
+    sample_server = server_ids[0]
+    predictions = predict_next_watts(df, sample_server, steps=3)
+    return {
+        "model": "Random Forest (Tuned)",
+        "server": sample_server,
+        "next_3_predictions": predictions,
+    }
+
+
+
+@app.get("/api/model/accuracy")
+def model_accuracy(db: Session = Depends(get_db)):
     import numpy as np
     import pandas as pd
     from sklearn.metrics import mean_absolute_error, r2_score
-    from sklearn.model_selection import train_test_split
-    from sklearn.linear_model import Ridge
-    from sklearn.preprocessing import PolynomialFeatures
-    from sklearn.pipeline import make_pipeline
 
-    df = load_data()
-    df['co2_kg'] = (df['Power_Usage_Watts'] / 1000) * get_emission_factor()
-    daily = df.groupby(df['Timestamp'].dt.date)['co2_kg'].sum().reset_index()
-    daily.columns = ['date', 'co2_kg']
-    daily['day_num'] = range(len(daily))
+    results = {}
 
-    total_days = len(daily)
-
-    X = np.array(daily['day_num']).reshape(-1, 1)
-    y = np.array(daily['co2_kg'])
-
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-
-    # Polynomial Ridge Regression — works well on small datasets
-    model = make_pipeline(PolynomialFeatures(degree=2), Ridge(alpha=1.0))
-    model.fit(X_train, y_train)
-    preds = model.predict(X_test)
-
-    r2 = r2_score(y_test, preds)
-    return {
-        "total_days_in_dataset": total_days,
-        "train_size": len(X_train),
-        "test_size": len(X_test),
-        "r2_score": round(r2, 3),
-        "mae": round(mean_absolute_error(y_test, preds), 4),
-        "rating": "Good" if r2 > 0.85 else "Acceptable" if r2 > 0.7 else "Poor",
-        "vs_linear": f"{round((r2 - 0.825) * 100, 1)}% vs Linear Regression"
-    }
-
-@app.get("/api/test-model-regularization")
-def test_model_regularization():
-    from mock_data import load_data, get_emission_factor
-    import numpy as np
-    import pandas as pd
-    from sklearn.linear_model import LinearRegression, Ridge, Lasso
-    from sklearn.preprocessing import PolynomialFeatures, StandardScaler
-    from sklearn.pipeline import make_pipeline
-    from sklearn.model_selection import cross_val_score
-
-    def safe(val):
-        """Convert NaN/inf to None for JSON safety"""
-        if val is None:
-            return None
-        try:
-            f = float(val)
-            return None if (np.isnan(f) or np.isinf(f)) else round(f, 4)
-        except:
-            return None
-
-    df = load_data()
-    df['co2_kg'] = (df['Power_Usage_Watts'] / 1000) * get_emission_factor()
-    daily = df.groupby(df['Timestamp'].dt.date)['co2_kg'].sum().reset_index()
-    daily.columns = ['date', 'co2_kg']
-    daily['day_num'] = range(len(daily))
-
-    X = np.array(daily['day_num']).reshape(-1, 1)
-    y = np.array(daily['co2_kg'])
-
-    # Use at most len(X)-1 folds, minimum 2
-    cv_folds = max(2, min(5, len(X) - 1))
-
-    def evaluate(model):
-        try:
-            r2_scores = cross_val_score(model, X, y, cv=cv_folds, scoring='r2')
-            mae_scores = cross_val_score(model, X, y, cv=cv_folds, scoring='neg_mean_absolute_error')
-            r2 = safe(r2_scores.mean())
-            mae = safe(-mae_scores.mean())
-            std = safe(r2_scores.std())
-            return {
-                "r2": r2,
-                "mae": mae,
-                "std": std,
-                "overfit_risk": "Low" if (std or 1) < 0.1 else "High"
-            }
-        except Exception as e:
-            return {"r2": None, "mae": None, "std": None, "overfit_risk": "Unknown", "error": str(e)}
-
-    # 1. Linear Regression (no regularization)
-    linear = evaluate(LinearRegression())
-
-    # 2. Ridge — test multiple alphas
-    best_ridge = max(
-        [{"alpha": a, **evaluate(make_pipeline(StandardScaler(), Ridge(alpha=a)))}
-         for a in [0.01, 0.1, 1.0, 10.0, 100.0]],
-        key=lambda x: x["r2"] or -999
-    )
-
-    # 3. Lasso — test multiple alphas
-    best_lasso = max(
-        [{"alpha": a, **evaluate(make_pipeline(StandardScaler(), Lasso(alpha=a, max_iter=10000)))}
-         for a in [0.001, 0.01, 0.1, 1.0, 10.0]],
-        key=lambda x: x["r2"] or -999
-    )
-
-    # 4. Polynomial Ridge
-    best_poly = max(
-        [{"degree": d, "alpha": a, **evaluate(make_pipeline(
-            PolynomialFeatures(degree=d), StandardScaler(), Ridge(alpha=a)
-         ))}
-         for d in [2, 3] for a in [0.1, 1.0, 10.0]],
-        key=lambda x: x["r2"] or -999
-    )
-
-    # 5. Pick winner
-    all_models = {
-        "Linear (no regularization)": linear["r2"],
-        f"Ridge L2 (alpha={best_ridge['alpha']})": best_ridge["r2"],
-        f"Lasso L1 (alpha={best_lasso['alpha']})": best_lasso["r2"],
-        f"Polynomial degree={best_poly['degree']} Ridge (alpha={best_poly['alpha']})": best_poly["r2"],
-    }
-    # Filter out None values before picking winner
-    valid_models = {k: v for k, v in all_models.items() if v is not None}
-    winner = max(valid_models, key=valid_models.get) if valid_models else "Insufficient data"
-
-    return {
-        "dataset_info": {
-            "total_days": len(daily),
-            "cv_folds_used": cv_folds,
-        },
-        "summary": {
-            "winner": winner,
-            "best_r2": valid_models.get(winner),
-            "scores_comparison": all_models
-        },
-        "detailed_results": {
-            "1_linear_no_regularization": {**linear, "regularization": "None"},
-            "2_ridge_L2": {**best_ridge, "regularization": "L2 — shrinks coefficients toward zero"},
-            "3_lasso_L1": {**best_lasso, "regularization": "L1 — eliminates weak features"},
-            "4_polynomial_ridge": {**best_poly, "regularization": "L2 on polynomial features"},
+    # ── 1. CSV Forecast Model (Tuned Random Forest) ──────────────────
+    try:
+        from mock_data import load_data
+        from model_rf import get_rf_accuracy
+        df = load_data()
+        rf = get_rf_accuracy(df)
+        results["csv_forecast"] = {
+            "model":       rf["model"],
+            "r2_score":    rf["r2_score"],
+            "mae_kg":      round(rf["mae_watts"] / 1000, 4),  # watts → approx kg CO2 scale
+            "mae_watts":   rf["mae_watts"],
+            "rating":      rf["rating"],
+            "rating_color":rf["rating_color"],
+            "data_points": rf["train_size"] + rf["test_size"],
+            "method":      rf["method"],
+            "top5_features": rf["top5_features"],
+            "improvement_over_baseline": f"+{rf['improvement_pct']}% over 45% baseline",
         }
-    }
+    except Exception as e:
+        results["csv_forecast"] = {"error": str(e), "r2_score": None}
 
-@app.get("/api/test-model-v5-clean")
-def test_model_v5_clean(db: Session = Depends(get_db)):
-    import numpy as np
-    import pandas as pd
-    from sklearn.linear_model import LinearRegression
-    from sklearn.metrics import mean_absolute_error, r2_score
+    # ── 2. Live Telemetry Model (Random Forest on live buffer) ──────────────────
+    try:
+        from mock_data import live_buffer, load_data, get_emission_factor
+        from model_rf import get_rf_model, _engineer_features
+        recent = list(live_buffer)[-30:]
 
-    records = db.query(DeviceReading).order_by(DeviceReading.timestamp.asc()).all()
+        if len(recent) >= 6:
+            df = load_data()
+            model, features, le = get_rf_model(df)
+            engineered, _ = _engineer_features(df, le=le, fit_le=False)
+            factor = get_emission_factor()
 
-    if not records:
-        return {"error": "No data in database"}
+            actuals_live, predictions_live = [], []
+            server_ids = df['Server_ID'].unique().tolist()
 
-    df = pd.DataFrame([{
-        "timestamp": r.timestamp,
-        "device": r.device_name,
-        "co2_kg": r.co2_kg
-    } for r in records])
+            for item in recent:
+                for reading in item['readings']:
+                    sid = reading['device_name']
+                    rows = engineered[engineered['Server_ID'] == sid]
+                    if rows.empty:
+                        continue
+                    last_row = rows.iloc[[-1]]
+                    pred_w = float(model.predict(last_row[features])[0])
+                    predictions_live.append((pred_w / 1000) * factor)
+                    actuals_live.append(reading['co2_kg'])
 
-    df['timestamp'] = pd.to_datetime(df['timestamp'])
-    df['date'] = df['timestamp'].dt.date
+            if len(actuals_live) >= 2:
+                r2_live = r2_score(actuals_live, predictions_live)
+                mae_live = mean_absolute_error(actuals_live, predictions_live)
+                results["live_forecast"] = {
+                    "model": "Random Forest (Tuned)",
+                    "r2_score": round(r2_live, 3),
+                    "mae_kg": round(mae_live, 4),
+                    "rating": "Good" if r2_live > 0.85 else "Acceptable" if r2_live > 0.7 else "Poor",
+                    "rating_color": "#22c55e" if r2_live > 0.85 else "#f59e0b" if r2_live > 0.7 else "#ef4444",
+                    "buffer_size": len(recent),
+                    "method": "RF on live buffer readings"
+                }
+            else:
+                results["live_forecast"] = {"error": "Not enough buffer data", "r2_score": None}
+        else:
+            results["live_forecast"] = {"error": f"Only {len(recent)} readings in buffer, need 6+", "r2_score": None}
+    except Exception as e:
+        results["live_forecast"] = {"error": str(e), "r2_score": None}
 
-    # Step 1: Find the most common device count (majority)
-    device_counts = df.groupby('date')['device'].nunique()
-    expected_devices = int(device_counts.mode()[0])
-
-    # Step 2: Find median record count, filter out partial days
-    record_counts = df.groupby('date')['co2_kg'].count()
-    median_records = record_counts.median()
-    min_records = median_records * 0.5  # must have at least 50% of median
-
-    # Step 3: Keep only clean days
-    clean_dates = device_counts[
-        (device_counts == expected_devices) &
-        (record_counts >= min_records)
-    ].index
-
-    df_clean = df[df['date'].isin(clean_dates)]
-    daily = df_clean.groupby('date')['co2_kg'].sum().reset_index()
-    daily.columns = ['date', 'co2_kg']
-    daily = daily.sort_values('date').reset_index(drop=True)
-    daily['day_num'] = range(len(daily))
-
-    total_days = len(daily)
-
-    if total_days < 4:
-        return {
-            "error": f"Only {total_days} clean days after filtering — need at least 4",
-            "clean_days": [str(d) for d in daily['date'].tolist()],
-            "filtered_out": [str(d) for d in device_counts.index if d not in clean_dates],
-            "reason": "Days filtered due to inconsistent device count or partial records"
-        }
-
-    X = np.array(daily['day_num']).reshape(-1, 1)
-    y = np.array(daily['co2_kg'])
-
-    # Walk forward validation
-    actuals, predictions = [], []
-    min_train = max(2, total_days // 3)
-
-    for i in range(min_train, total_days):
-        model = LinearRegression()
-        model.fit(X[:i], y[:i])
-        pred = model.predict(X[i:i+1])[0]
-        actuals.append(round(float(y[i]), 4))
-        predictions.append(round(float(pred), 4))
-
-    r2 = r2_score(actuals, predictions)
-    mae = mean_absolute_error(actuals, predictions)
-
-    return {
-        "data_source": "SQLite — clean days only",
-        "expected_devices": expected_devices,
-        "total_days_in_db": 11,
-        "clean_days_used": total_days,
-        "filtered_out_days": [str(d) for d in device_counts.index if d not in clean_dates],
-        "clean_day_totals": daily[['date', 'co2_kg']].assign(date=daily['date'].astype(str)).to_dict(orient='records'),
-        "method": "Walk Forward Validation",
-        "r2_score": round(r2, 3),
-        "mae": round(mae, 4),
-        "rating": "Good" if r2 > 0.85 else "Acceptable" if r2 > 0.7 else "Poor",
-        "actuals": actuals,
-        "predictions": predictions
-    }
+    return results

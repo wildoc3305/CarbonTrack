@@ -124,38 +124,84 @@ def get_daily_summary():
     return daily.to_dict(orient='records')
 
 def get_forecast():
-    df = load_data()
-    factor = get_emission_factor()
-    df['co2_kg'] = (df['Power_Usage_Watts'] / 1000) * factor
-    daily = df.groupby(df['Timestamp'].dt.date)['co2_kg'].sum().reset_index()
-    daily.columns = ['date', 'co2_kg']
-    daily['co2_kg'] = daily['co2_kg'].round(2)
-    daily['day_num'] = range(len(daily))
-
-    from sklearn.linear_model import LinearRegression
+    """
+    7-day CO2 forecast using the tuned Random Forest (500 trees, lag + rolling features).
+    Aggregates per-server RF predictions into a daily total CO2 figure.
+    """
+    from model_rf import get_rf_model, _engineer_features
     import numpy as np
 
-    X = np.array(daily['day_num']).reshape(-1, 1)
-    y = np.array(daily['co2_kg'])
+    df = load_data()
+    factor = get_emission_factor()
 
-    model = LinearRegression()
-    model.fit(X, y)
+    # ── History: last 7 days of actual daily CO2 ────────────────────────────
+    df['co2_kg'] = (df['Power_Usage_Watts'] / 1000) * factor
+    daily_actual = df.groupby(df['Timestamp'].dt.date)['co2_kg'].sum().reset_index()
+    daily_actual.columns = ['date', 'co2_kg']
+    daily_actual['co2_kg'] = daily_actual['co2_kg'].round(2)
 
-    last_day = int(daily['day_num'].max())
-    last_date = pd.Timestamp(str(daily['date'].max()))
-
-    forecast = []
-    for i in range(1, 8):
-        pred_day = last_day + i
-        pred_co2 = round(float(model.predict([[pred_day]])[0]), 2)
-        pred_date = (last_date + pd.Timedelta(days=i)).strftime('%Y-%m-%d')
-        forecast.append({'date': pred_date, 'co2_kg': None, 'forecast_co2': pred_co2, 'type': 'forecast'})
-
-    history = daily.tail(7).copy()
+    history = daily_actual.tail(7).copy()
     history['date'] = history['date'].astype(str)
     history['type'] = 'actual'
     history['forecast_co2'] = None
     history = history[['date', 'co2_kg', 'forecast_co2', 'type']].to_dict(orient='records')
+
+    # ── Forecast: use RF to predict next 7 days per server, then sum ────────
+    model, features, le = get_rf_model(df)
+    engineered, _ = _engineer_features(df, le=le, fit_le=False)
+
+    server_ids = df['Server_ID'].unique().tolist()
+    last_date = pd.Timestamp(str(daily_actual['date'].max()))
+
+    # Detect median interval between readings
+    sample_server = df[df['Server_ID'] == server_ids[0]].sort_values('Timestamp')
+    if len(sample_server) >= 2:
+        median_interval = sample_server['Timestamp'].diff().dropna().median()
+    else:
+        median_interval = pd.Timedelta(minutes=15)
+
+    readings_per_day = max(1, int(pd.Timedelta(hours=24) / median_interval))
+
+    daily_forecast = {i: 0.0 for i in range(1, 8)}
+
+    last_rows_list = []
+    for server_id in server_ids:
+        server_rows = engineered[engineered['Server_ID'] == server_id]
+        if not server_rows.empty:
+            last_rows_list.append(server_rows.iloc[[-1]].copy())
+
+    if last_rows_list:
+        batch_df = pd.concat(last_rows_list).reset_index(drop=True)
+
+        for step in range(1, readings_per_day * 7 + 1):
+            X_batch = batch_df[features]
+            pred_watts = model.predict(X_batch)
+            pred_co2 = (pred_watts / 1000) * factor
+            
+            day_index = min(((step - 1) // readings_per_day) + 1, 7)
+            daily_forecast[day_index] += pred_co2.sum() / readings_per_day
+
+            batch_df = batch_df.copy()
+            for lag in [24, 12, 6, 3, 2]:
+                prev = lag - 1 if lag - 1 in [1, 2, 3, 6, 12, 24] else None
+                if prev and f"lag_{prev}" in batch_df.columns:
+                    batch_df[f"lag_{lag}"] = batch_df[f"lag_{prev}"].values
+            
+            batch_df['lag_1'] = pred_watts
+            for w in [3, 6, 12, 24]:
+                col = f"rolling_mean_{w}"
+                if col in batch_df.columns:
+                    batch_df[col] = round(((batch_df[col] * (w - 1)) + pred_watts) / w, 4)
+
+    forecast = []
+    for i in range(1, 8):
+        pred_date = (last_date + pd.Timedelta(days=i)).strftime('%Y-%m-%d')
+        forecast.append({
+            'date': pred_date,
+            'co2_kg': None,
+            'forecast_co2': round(daily_forecast[i], 2),
+            'type': 'forecast'
+        })
 
     return history + forecast
 
@@ -182,56 +228,86 @@ def generate_live_readings():
     return readings
 
 def get_live_forecast():
-    # Current: uses last 60 in-memory readings — resets on every restart
+    """
+    Short-horizon live forecast using the tuned Random Forest.
+    Predicts next 3 readings (45 s ahead) for each server, then sums to total CO2.
+    Falls back to last known value if buffer is too small to train the RF.
+    """
     if len(live_buffer) < 2:
         return []
-    
-    # Problem: buffer resets every restart so model never improves
-    # Fix: use more points from the buffer for better trend detection
-    recent = list(live_buffer)[-30:]  # use last 30 readings instead of all 60
-    
-    co2_series = [sum(r['co2_kg'] for r in item['readings']) for item in recent]
+
+    recent = list(live_buffer)[-30:]
     time_series = [datetime.fromisoformat(item['timestamp']) for item in recent]
-    
-    from sklearn.linear_model import Ridge  # swap to Ridge for stability
-    from sklearn.preprocessing import StandardScaler
-    from sklearn.pipeline import make_pipeline
-    import numpy as np
-    
-    X = np.array(range(len(co2_series))).reshape(-1, 1)
-    y = np.array(co2_series)
-    
-    # Ridge instead of plain Linear — handles noisy live data better
-    model = make_pipeline(StandardScaler(), Ridge(alpha=1.0))
-    model.fit(X, y)
-    
+
+    # ── Build history points ─────────────────────────────────────────────────
     history = []
-    for i, (item, co2) in enumerate(zip(recent, co2_series)):
+    for item in recent:
+        co2 = round(sum(r['co2_kg'] for r in item['readings']), 3)
         dt = datetime.fromisoformat(item['timestamp'])
         history.append({
             'date': dt.strftime('%H:%M:%S'),
-            'co2_kg': round(co2, 3),
+            'co2_kg': co2,
             'forecast_co2': None,
             'type': 'actual'
         })
-    
-    # Bridge last point
     if history:
         history[-1]['forecast_co2'] = history[-1]['co2_kg']
-    
-    last_dt = time_series[-1]
-    last_idx = len(co2_series) - 1
-    
-    forecasts = []
-    for i in range(1, 4):
-        pred_idx = last_idx + i
-        pred_co2 = round(float(model.predict([[pred_idx]])[0]), 3)
-        pred_dt = last_dt + pd.Timedelta(seconds=15 * i)
-        forecasts.append({
-            'date': pred_dt.strftime('%H:%M:%S'),
-            'co2_kg': None,
-            'forecast_co2': max(0, pred_co2),  # prevent negative predictions
-            'type': 'forecast'
-        })
-    
-    return history + forecasts
+
+    # ── RF-based 3-step ahead forecast ──────────────────────────────────────
+    try:
+        from model_rf import get_rf_model, _engineer_features
+
+        df = load_data()
+        model, features, le = get_rf_model(df)
+        engineered, _ = _engineer_features(df, le=le, fit_le=False)
+
+        last_dt = time_series[-1]
+        factor = get_emission_factor()
+        server_ids = df['Server_ID'].unique().tolist()
+
+        forecasts = []
+        for step in range(1, 4):
+            pred_dt = last_dt + pd.Timedelta(seconds=15 * step)
+            step_total_co2 = 0.0
+
+            for server_id in server_ids:
+                server_rows = engineered[engineered['Server_ID'] == server_id]
+                if server_rows.empty:
+                    continue
+                last_row = server_rows.iloc[[-1]].copy()
+
+                # Advance time features to the predicted timestamp
+                last_row['hour']        = pred_dt.hour
+                last_row['minute']      = pred_dt.minute
+                last_row['time_of_day'] = pred_dt.hour * 60 + pred_dt.minute
+                last_row['day_of_week'] = pred_dt.weekday()
+                last_row['day_of_month']= pred_dt.day
+                last_row['is_weekend']  = int(pred_dt.weekday() >= 5)
+
+                pred_watts = float(model.predict(last_row[features])[0])
+                step_total_co2 += (pred_watts / 1000) * factor
+
+            forecasts.append({
+                'date': pred_dt.strftime('%H:%M:%S'),
+                'co2_kg': None,
+                'forecast_co2': max(0, round(step_total_co2, 3)),
+                'type': 'forecast'
+            })
+
+        return history + forecasts
+
+    except Exception as e:
+        print(f"[RF live forecast] Falling back — {e}", flush=True)
+        # Fallback: repeat last known value
+        last_co2 = history[-1]['co2_kg'] if history else 0
+        last_dt = time_series[-1]
+        fallback = []
+        for i in range(1, 4):
+            pred_dt = last_dt + pd.Timedelta(seconds=15 * i)
+            fallback.append({
+                'date': pred_dt.strftime('%H:%M:%S'),
+                'co2_kg': None,
+                'forecast_co2': last_co2,
+                'type': 'forecast'
+            })
+        return history + fallback

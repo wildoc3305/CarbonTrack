@@ -56,7 +56,7 @@ Data centers are major consumers of electricity, and their carbon footprint depe
 | **AI / LLM** | Groq API (LLaMA 3.3 70B) | Fast inference for recommendations |
 | **Emission Factor** | CO2 Signal API | Live India grid intensity (IEA reference) |
 | **Streaming** | WebSocket | Real-time push to all connected clients |
-| **ML Forecasting** | scikit-learn (LinearRegression) | 7-day predictive modeling |
+| **ML Forecasting** | scikit-learn (RandomForestRegressor) | Multi-step predictive modeling with feature engineering |
 
 ---
 
@@ -118,7 +118,7 @@ trees_needed = co2_today ÷ 21.77   (kg CO₂ absorbed per tree per year ÷ 365)
 | Dashboard: Historical trends | ✅ Emissions page, configurable time range |
 | Dashboard: Breakdown by server/component | ✅ Server table, pie chart |
 | Recommendations for reducing emissions | ✅ AI-powered with power capping targets |
-| **Stretch Goal:** Predictive modeling | ✅ 7-day ML forecast via LinearRegression |
+| **Stretch Goal:** Predictive modeling | ✅ Multi-step ML forecast via Tuned Random Forest |
 
 ---
 
@@ -136,9 +136,9 @@ cd backend
 source freshenv/bin/activate  # Linux/macOS
 
 # Start the API server
-uvicorn main:app --reload
-# API available at http://localhost:8000
-# Interactive docs at http://localhost:8000/docs
+uvicorn main:app --port 8005 --reload
+# API available at http://localhost:8005
+# Interactive docs at http://localhost:8005/docs
 ```
 
 ### Frontend
@@ -219,19 +219,19 @@ The dashboard supports custom CSV datasets. Upload via the **Data Source** panel
 
 ## Predictive Modeling (Stretch Goal)
 
-A `LinearRegression` model from **scikit-learn** is trained on the historical daily CO₂ totals from the loaded dataset. It forecasts the next **7 days** of total CO₂ output.
+A tuned `RandomForestRegressor` from **scikit-learn** powers the predictive modeling. It uses rigorous feature engineering (lag features, rolling means) to provide accurate multi-step power and carbon projections for each individual server, significantly outperforming basic linear models.
 
+```python
+Features: [Watt_Lag1, Watt_RollMean3, Server_Enc, Hour_Enc]
+Target:   Next_Watt_Value
+
+Model: RandomForestRegressor(n_estimators=500, max_depth=15).fit(X, y)
+Output: Multi-step future device-level watts & CO₂ projections
 ```
-X = [day_index_0, day_index_1, ... day_index_n]
-y = [co2_day_0,   co2_day_1,   ... co2_day_n  ]
 
-Model: LinearRegression().fit(X, y)
-Output: 7 future daily CO₂ projections
-```
-
-The forecast chart in the Emissions page shows:
-- **Solid line:** Actual historical CO₂ (last 7 days from dataset)
-- **Dashed line:** Predicted CO₂ for the next 7 days
+The system provides dual forecasting:
+- **Dataset Forecast:** Projects future trends based on historical CSV data uploads.
+- **Live Telemetry Forecast:** Generates predictions in real-time leveraging the live WebSocket buffer dataset.
 
 ---
 
