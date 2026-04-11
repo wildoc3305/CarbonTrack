@@ -65,7 +65,9 @@ export default function AnomalyExplainer({ devices, mode }) {
             <span style={{ fontWeight: '500', fontSize: '13px', color: '#fafafa' }}>{a.device_name}</span>
             <span style={{ fontSize: '11px', background: '#2e0a0a', color: '#f87171', padding: '2px 7px', borderRadius: '6px' }}>{a.status}</span>
           </div>
-          <div style={{ fontSize: '11px', color: '#a1a1aa', marginTop: '3px' }}>{a.watts}W · {a.co2_kg} kg CO₂/hr</div>
+          <div style={{ fontSize: '11px', color: '#a1a1aa', marginTop: '3px' }}>
+            {a.watts}W · {Number(a.co2_kg).toFixed(4)} kg CO₂/hr
+          </div>
           <div style={{ fontSize: '11px', color: '#10b981', marginTop: '3px' }}>
             {open === i ? '▲ hide explanation' : '▼ click to explain'}
           </div>

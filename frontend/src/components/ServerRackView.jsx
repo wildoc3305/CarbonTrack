@@ -64,7 +64,7 @@ export default function ServerRackView({ devices = [] }) {
                 </div>
                 <div style={{ display: 'flex', gap: '4px' }}>
                   <span style={{ fontSize: '11px', color: '#8a9e88' }}>CO2:</span>
-                  <span style={{ fontSize: '11px', color: isCritical ? '#ff4d4d' : '#fafafa' }}>{device.co2_kg} kg/hr</span>
+                  <span style={{ fontSize: '11px', color: isCritical ? '#ff4d4d' : '#fafafa' }}>{Number(device.co2_kg).toFixed(4)} kg/hr</span>
                 </div>
                 
                 {/* Status LED */}

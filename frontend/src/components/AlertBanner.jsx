@@ -3,13 +3,14 @@ import axios from 'axios'
 
 const API = 'http://localhost:8005'
 
-export default function AlertBanner() {
+export default function AlertBanner({ mode = 'dataset' }) {
   const [alerts, setAlerts] = useState([])
   const [dismissed, setDismissed] = useState([])
 
   const fetchAlerts = async () => {
     try {
-      const res = await axios.get(`${API}/api/alerts`)
+      const q = mode === 'live' ? 'live' : 'dataset'
+      const res = await axios.get(`${API}/api/alerts`, { params: { mode: q } })
       setAlerts(res.data)
     } catch (err) {
       console.error(err)
@@ -17,16 +18,19 @@ export default function AlertBanner() {
   }
 
   useEffect(() => {
+    setDismissed([])
     fetchAlerts()
     const interval = setInterval(fetchAlerts, 10000)
     return () => clearInterval(interval)
-  }, [])
+  }, [mode])
 
-  const visible = alerts.filter((_, i) => !dismissed.includes(i))
-  if (visible.length === 0) return null
+  const visibleRows = alerts
+    .map((alert, idx) => ({ alert, idx }))
+    .filter(({ idx }) => !dismissed.includes(idx))
+  if (visibleRows.length === 0) return null
 
-  const criticalCount = visible.filter(a => a.severity === 'critical').length
-  const highCount = visible.filter(a => a.severity === 'high').length
+  const criticalCount = visibleRows.filter(({ alert }) => alert.severity === 'critical').length
+  const highCount = visibleRows.filter(({ alert }) => alert.severity === 'high').length
 
   return (
     <div style={{ marginBottom: '1.25rem', background: '#18181b', border: '1px solid #27272a', borderRadius: '10px', overflow: 'hidden' }}>
@@ -38,7 +42,7 @@ export default function AlertBanner() {
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <span style={{ fontSize: '13px', fontWeight: '600', color: criticalCount > 0 ? '#f87171' : '#fbbf24' }}>
-            {visible.length} Active System Alerts
+            {visibleRows.length} Active System Alerts
           </span>
           <span style={{ fontSize: '11px', color: '#abc4a9', background: '#0d1117', padding: '3px 8px', borderRadius: '12px', border: '1px solid #27272a' }}>
             {criticalCount} Critical, {highCount} High
@@ -54,8 +58,8 @@ export default function AlertBanner() {
       </div>
       
       <div style={{ maxHeight: '160px', overflowY: 'auto', padding: '8px' }}>
-        {visible.map((alert, i) => (
-          <div key={i} style={{
+        {visibleRows.map(({ alert, idx }) => (
+          <div key={`${alert.device}-${idx}`} style={{
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
             padding: '.6rem .8rem', borderRadius: '6px', marginBottom: '4px',
             background: alert.severity === 'critical' ? 'rgba(239,68,68,0.05)' : 'rgba(245,158,11,0.05)',
@@ -77,7 +81,7 @@ export default function AlertBanner() {
                 <span style={{ fontSize: '13px', color: '#cbd5e1' }}>{alert.message}</span>
               </div>
             </div>
-            <button onClick={() => setDismissed(d => [...d, i])}
+            <button onClick={() => setDismissed(d => [...d, idx])}
               style={{
                 background: 'transparent', border: 'none', color: '#10b981',
                 cursor: 'pointer', fontSize: '14px', padding: '0 4px', flexShrink: 0

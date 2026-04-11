@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import axios from 'axios'
 import Sidebar from './Sidebar'
@@ -13,12 +13,16 @@ export default function App() {
   const [liveData, setLiveData] = useState({ devices: [], summary: null })
   const [datasetData, setDatasetData] = useState({ devices: [], summary: null })
   const [lastUpdated, setLastUpdated] = useState('')
+  const [dataVersion, setDataVersion] = useState(0)
+  const [liveInterval, setLiveInterval] = useState(5) // seconds between WS pushes
+  const [lastLivePushAt, setLastLivePushAt] = useState(() => Date.now())
+  const lastMessageTimeRef = useRef(null)
 
   const fetchDatasetData = async () => {
     try {
       const [devRes, sumRes] = await Promise.all([
         axios.get(`${API}/api/devices`),
-        axios.get(`${API}/api/summary`)
+        axios.get(`${API}/api/summary`, { params: { mode: 'dataset' } }),
       ])
       setDatasetData({ devices: devRes.data, summary: sumRes.data })
     } catch (err) {
@@ -28,7 +32,17 @@ export default function App() {
 
   useEffect(() => {
     fetchDatasetData()
-    
+
+    const seedLiveSummary = async () => {
+      try {
+        const { data } = await axios.get(`${API}/api/summary`, { params: { mode: 'live' } })
+        setLiveData((prev) => ({ ...prev, summary: data }))
+      } catch {
+        /* buffer may be empty before first live tick */
+      }
+    }
+    seedLiveSummary()
+
     // WebSockets Implementation
     let ws = null
     let reconnectTimeout = null
@@ -44,7 +58,18 @@ export default function App() {
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data)
+          const now = Date.now()
+          if (lastMessageTimeRef.current !== null) {
+            const gap = (now - lastMessageTimeRef.current) / 1000
+            // Only update interval if it's a plausible push cadence (1–60s)
+            if (gap >= 1 && gap <= 60) {
+              setLiveInterval(Math.round(gap))
+            }
+          }
+          lastMessageTimeRef.current = now
+          setLastLivePushAt(now)
           setLiveData(data)
+          setDataVersion(v => v + 1)
           setLastUpdated(new Date().toLocaleTimeString())
         } catch (e) {
           console.error("WS Parse error", e)
@@ -80,8 +105,8 @@ export default function App() {
               <Route path="/" element={<Navigate to="/live/dashboard" replace />} />
               
               {/* LIVE ROUTES */}
-              <Route path="/live/dashboard" element={<Dashboard devices={liveData.devices} summary={liveData.summary} mode="live" />} />
-              <Route path="/live/insights" element={<Insights devices={liveData.devices} summary={liveData.summary} mode="live" />} />
+              <Route path="/live/dashboard" element={<Dashboard devices={liveData.devices} summary={liveData.summary} mode="live" dataVersion={dataVersion} liveInterval={liveInterval} lastLivePushAt={lastLivePushAt} />} />
+              <Route path="/live/insights" element={<Insights devices={liveData.devices} summary={liveData.summary} mode="live" dataVersion={dataVersion} liveInterval={liveInterval} lastLivePushAt={lastLivePushAt} />} />
               <Route path="/live/reports" element={<Reports devices={liveData.devices} mode="live" />} />
               
               {/* HISTORICAL ROUTES */}

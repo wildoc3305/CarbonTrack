@@ -1,10 +1,10 @@
 export default function NeutralityProgress({ summary }) {
   if (!summary) return null
 
-  const target = 50
-  const current = summary.co2_today
-  const offset = summary.trees_to_offset * 21.77
-  const progress = Math.min(Math.round((offset / current) * 100), 100)
+  const current = Number(summary.co2_today) || 0
+  const trees = Number(summary.trees_to_offset) || 0
+  const offset = trees * 21.77
+  const progress = current > 0 ? Math.min(Math.round((offset / current) * 100), 100) : 0
 
   const color = progress >= 75 ? '#96be8c' : progress >= 40 ? '#f59e0b' : '#ef4444'
 
@@ -20,7 +20,7 @@ export default function NeutralityProgress({ summary }) {
         <div>
           <div style={{ fontSize: '13px', fontWeight: '600', color: '#96be8c' }}>Carbon Neutrality Progress</div>
           <div style={{ fontSize: '11px', color: '#a1a1aa', marginTop: '2px', opacity: 0.8 }}>
-            {summary.trees_to_offset} trees offsetting {current} kg CO₂ today
+            {trees} trees offsetting {current} kg CO₂ today
           </div>
         </div>
         <div style={{ fontSize: '22px', fontWeight: '700', color: color }}>{progress}%</div>

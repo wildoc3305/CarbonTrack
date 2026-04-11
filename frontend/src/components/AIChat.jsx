@@ -4,7 +4,7 @@ import axios from 'axios'
 const API = 'http://localhost:8005'
 
 const QUICK = [
-  'Which server uses most power?',
+  'Which server emits the most CO₂ right now?',
   'How to reduce CO₂ this week?',
   'Compare S1 vs S2 efficiency',
   'What is our carbon trend?'
